@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>استخراج معلومات شهادة البكالوريا</title>
+<style>
+  :root { --main: #1f6f5c; --bg: #f4f6f5; --card: #fff; --line: #d9e0dd; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", Tahoma, Arial, sans-serif; background: var(--bg); color: #222; }
+  header { background: var(--main); color: #fff; padding: 18px 24px; }
+  header h1 { margin: 0; font-size: 1.35rem; }
+  header p { margin: 6px 0 0; font-size: .9rem; opacity: .9; }
+  main { max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin-bottom: 18px; }
+  .drop { border: 2px dashed var(--main); border-radius: 10px; padding: 28px; text-align: center; cursor: pointer; transition: background .2s; }
+  .drop:hover, .drop.over { background: #e8f3ef; }
+  .drop input { display: none; }
+  .status { margin-top: 12px; font-size: .95rem; color: #555; min-height: 1.4em; }
+  .progress { height: 8px; background: #e3e9e7; border-radius: 4px; overflow: hidden; margin-top: 8px; display: none; }
+  .progress div { height: 100%; width: 0; background: var(--main); transition: width .3s; }
+  .field { display: grid; grid-template-columns: 160px 1fr; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .field label { font-weight: 600; }
+  .field input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 1rem; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+  button { background: var(--main); color: #fff; border: 0; padding: 10px 18px; border-radius: 6px; font-size: 1rem; cursor: pointer; }
+  button.secondary { background: #6b7c76; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  details summary { cursor: pointer; font-weight: 600; }
+  pre { white-space: pre-wrap; direction: rtl; font-size: .85rem; background: #fafafa; border: 1px solid var(--line); padding: 10px; border-radius: 6px; max-height: 280px; overflow: auto; }
+  .note { font-size: .85rem; color: #666; }
+  @media (max-width: 520px) { .field { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>استخراج معلومات شهادة البكالوريا</h1>
+  <p>المعالجة تتم داخل متصفحك بالكامل، ولا يُرفع الملف إلى أي خادم.</p>
+</header>
+
+<main>
+  <section class="card">
+    <label class="drop" id="drop">
+      <div>اسحب ملف PDF هنا أو اضغط للاختيار</div>
+      <input type="file" id="file" accept="application/pdf">
+    </label>
+    <div class="progress" id="progress"><div id="bar"></div></div>
+    <div class="status" id="status"></div>
+  </section>
+
+  <section class="card" id="resultCard" hidden>
+    <h2 style="margin-top:0;font-size:1.1rem;">المعلومات المستخرجة</h2>
+    <p class="note">راجع الحقول وصححها عند الحاجة قبل التصدير.</p>
+    <form id="form">
+      <div class="field"><label for="f_matricule">رقم التسجيل</label><input id="f_matricule"></div>
+      <div class="field"><label for="f_serie">الشعبة</label><input id="f_serie"></div>
+      <div class="field"><label for="f_nom">الاسم واللقب</label><input id="f_nom"></div>
+      <div class="field"><label for="f_naissance">تاريخ الميلاد</label><input id="f_naissance" placeholder="YYYY-MM-DD"></div>
+      <div class="field"><label for="f_lieu">مكان الميلاد</label><input id="f_lieu"></div>
+      <div class="field"><label for="f_moyenne">المعدل العام</label><input id="f_moyenne"></div>
+      <div class="actions">
+        <button type="button" id="btnCsv">تحميل CSV</button>
+        <button type="button" id="btnCopy" class="secondary">نسخ النتائج</button>
+      </div>
+    </form>
+
+    <details style="margin-top:16px;">
+      <summary>النص الخام الناتج عن OCR</summary>
+      <pre id="raw"></pre>
+    </details>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+  const $ = (id) => document.getElementById(id);
+  const ARABIC_DIGITS = { "٠":"0","١":"1","٢":"2","٣":"3","٤":"4","٥":"5","٦":"6","٧":"7","٨":"8","٩":"9" };
+
+  function normalize(text) {
+    return text.replace(/[٠-٩]/g, (d) => ARABIC_DIGITS[d]);
+  }
+
+  function chercher(motif, texte, groupe = 1) {
+    const m = texte.match(motif);
+    return m ? m[groupe].trim() : "";
+  }
+
+  function extraireInfos(texte) {
+    return {
+      matricule: chercher(/رقم التسجيل[^\d]{0,40}(\d{6,8})/, texte) || chercher(/\b(\d{7})\b/, texte),
+      serie: chercher(/شعبة\s*[:：]?\s*([^\n]+)/, texte),
+      nom: chercher(/السيد\s*\(?ة?\)?\s*[:：]?\s*([^\n]+)/, texte),
+      naissance: chercher(/(\d{4}[-/]\d{2}[-/]\d{2})/, texte).replace(/\//g, "-"),
+      lieu: chercher(/\bب\s*[:：]?\s*([^\n]+?)\s*(?:ولاية|$)/m, texte),
+      moyenne: chercher(/(\d{1,2}[.,]\d{2})\s*[\n\s]*20\s*\//, texte).replace(",", "."),
+    };
+  }
+
+  function remplirFormulaire(infos) {
+    $("f_matricule").value = infos.matricule;
+    $("f_serie").value = infos.serie;
+    $("f_nom").value = infos.nom;
+    $("f_naissance").value = infos.naissance;
+    $("f_lieu").value = infos.lieu;
+    $("f_moyenne").value = infos.moyenne;
+  }
+
+  function lireFormulaire() {
+    return {
+      "رقم التسجيل": $("f_matricule").value,
+      "الشعبة": $("f_serie").value,
+      "الاسم واللقب": $("f_nom").value,
+      "تاريخ الميلاد": $("f_naissance").value,
+      "مكان الميلاد": $("f_lieu").value,
+      "المعدل العام": $("f_moyenne").value,
+    };
+  }
+
+  function setStatus(msg) { $("status").textContent = msg; }
+  function setProgress(ratio) {
+    $("progress").style.display = "block";
+    $("bar").style.width = Math.round(ratio * 100) + "%";
+  }
+
+  // تحويل كل صفحة PDF إلى صورة بدقة عالية ثم التعرف عليها
+  async function traiterPdf(fichier) {
+    const donnees = await fichier.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: donnees }).promise;
+
+    const worker = await Tesseract.createWorker("ara+fra", 1, {
+      logger: (m) => {
+        if (m.status === "recognizing text") setProgress(m.progress);
+      },
+    });
+
+    let texteComplet = "";
+    try {
+      for (let i = 1; i <= pdf.numPages; i++) {
+        setStatus(`جارٍ معالجة الصفحة ${i} من ${pdf.numPages}...`);
+        const page = await pdf.getPage(i);
+        const viewport = page.getViewport({ scale: 3 }); // حوالي 300 dpi
+        const canvas = document.createElement("canvas");
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+
+        const { data } = await worker.recognize(canvas);
+        texteComplet += data.text + "\n";
+      }
+    } finally {
+      await worker.terminate();
+    }
+    return normalize(texteComplet);
+  }
+
+  async function gererFichier(fichier) {
+    if (!fichier || fichier.type !== "application/pdf") {
+      setStatus("الرجاء اختيار ملف PDF.");
+      return;
+    }
+    $("resultCard").hidden = true;
+    setProgress(0);
+    setStatus("جارٍ التحضير...");
+    try {
+      const texte = await traiterPdf(fichier);
+      remplirFormulaire(extraireInfos(texte));
+      $("raw").textContent = texte;
+      $("resultCard").hidden = false;
+      setStatus("تمت المعالجة. راجع النتائج أدناه.");
+    } catch (e) {
+      console.error(e);
+      setStatus("تعذّرت معالجة الملف: " + e.message);
+    } finally {
+      $("progress").style.display = "none";
+    }
+  }
+
+  // اختيار الملف والسحب والإفلات
+  const drop = $("drop");
+  $("file").addEventListener("change", (e) => gererFichier(e.target.files[0]));
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    drop.classList.remove("over");
+    gererFichier(e.dataTransfer.files[0]);
+  });
+
+  // تصدير CSV
+  $("btnCsv").addEventListener("click", () => {
+    const valeurs = lireFormulaire();
+    const entetes = Object.keys(valeurs).join(",");
+    const ligne = Object.values(valeurs).map((v) => `"${v.replace(/"/g, '""')}"`).join(",");
+    const blob = new Blob(["\uFEFF" + entetes + "\n" + ligne + "\n"], { type: "text/csv;charset=utf-8" });
+    const lien = document.createElement("a");
+    lien.href = URL.createObjectURL(blob);
+    lien.download = "bac_infos.csv";
+    lien.click();
+    URL.revokeObjectURL(lien.href);
+  });
+
+  // نسخ النتائج
+  $("btnCopy").addEventListener("click", async () => {
+    const texte = Object.entries(lireFormulaire()).map(([k, v]) => `${k}: ${v}`).join("\n");
+    try {
+      await navigator.clipboard.writeText(texte);
+      setStatus("تم النسخ إلى الحافظة.");
+    } catch {
+      setStatus("تعذّر النسخ التلقائي، انسخ القيم يدوياً.");
+    }
+  });
+</script>
+</body>
+</html>
